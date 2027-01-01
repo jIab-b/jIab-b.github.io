@@ -1,0 +1,76 @@
+{
+  "checks": [
+    {
+      "name": "Replay structural cases",
+      "passed": 115,
+      "total": 115
+    },
+    {
+      "name": "Mutation checks",
+      "passed": 115,
+      "total": 115
+    },
+    {
+      "name": "Ranges, packed coordinates and import checks",
+      "passed": 43,
+      "total": 43
+    }
+  ],
+  "corpus": [
+    {
+      "format": "GCN",
+      "inputs": 427,
+      "rebuilt": 427,
+      "units": 427,
+      "sites": 71033
+    },
+    {
+      "format": "SPU",
+      "inputs": 2,
+      "rebuilt": 2,
+      "units": 2,
+      "sites": 1664
+    },
+    {
+      "format": "SPIR-V",
+      "inputs": 340,
+      "rebuilt": 340,
+      "units": 340,
+      "sites": 214640
+    },
+    {
+      "format": "PTX",
+      "inputs": 29,
+      "rebuilt": 29,
+      "units": 29,
+      "sites": 35983
+    },
+    {
+      "format": "x86 ELF",
+      "inputs": 8,
+      "rebuilt": 48,
+      "units": 48,
+      "sites": 126023
+    },
+    {
+      "format": "SASS held",
+      "inputs": 68,
+      "rebuilt": 73,
+      "units": 73,
+      "sites": 16872
+    },
+    {
+      "format": "SASS library",
+      "inputs": 21,
+      "rebuilt": 771,
+      "units": 771,
+      "sites": 1464008
+    }
+  ],
+  "open": [
+    "GCN      52,885 sites lack a LoP binding",
+    "SPU      1,193 words remain raw",
+    "SPIR-V   332 modules lack launch bindings",
+    "SASS     58 sections with truncated ELF program tables"
+  ]
+}
