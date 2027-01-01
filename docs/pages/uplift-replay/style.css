@@ -103,7 +103,15 @@ th {color:var(--muted);font-weight:400}
 tr>:first-child {text-align:left;padding:0}
 .prompt {color:var(--ink)}
 .prompt::before {content:"$ ";color:var(--coral)}
+.reply {color:var(--muted)}
+.reply>span {color:#cbd3df}
+.spinner {position:relative;width:1ch;height:1ch;vertical-align:.04em;padding:0}
+.spinner::before {content:"";position:absolute;inset:0;border:1px solid #8492a655;border-top-color:var(--ink);border-radius:50%;animation:spin .78s linear infinite}
+.spinner::after {content:"";position:absolute;inset:-7px}
+@keyframes spin {to {transform:rotate(1turn)}}
+@media (prefers-reduced-motion:reduce) {.spinner::before {animation:none}}
 form {position:sticky;bottom:0;background:var(--bg);gap:1ch;min-height:38px}
+form:has(input:read-only) {opacity:0;pointer-events:none}
 form label {color:var(--coral)}
 input {flex:1;outline:none!important;caret-color:var(--coral)}
 
