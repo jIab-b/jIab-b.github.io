@@ -496,7 +496,7 @@ async function dispatch(out,text) {
     return query(out,['replay','viz','extend'])
   }
   if (['replay','async'].includes(type)) {
-    if (action==='list' && !['ops','issuers','spaces','unresolved'].includes(topic))
+    if (action==='list' && !['ops','issuers','spaces','unresolved','conflicts'].includes(topic))
       return listCases(out,words.slice(2).filter(w=>!['--all','cases'].includes(w)).join(' '))
     if (action && !['list','show','viz','check','agent','ci'].includes(action)) {
       if (await choose(out,action)===false) return
