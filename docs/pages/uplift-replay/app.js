@@ -1,5 +1,47 @@
 'use strict'
 const $ = id => document.getElementById(id)
+const connectHint = 'From bb, run ./replay agent on and use the tab it opens.'
+const luna = (() => {
+  const key='uplift-replay.luna'
+  const link=new URLSearchParams(location.hash.split('?')[1]).get('luna')
+  if (link!=null) window.history.replaceState(null,'','#app')
+  let ticket=link, off=false
+  try {
+    if (link!=null) sessionStorage.setItem(key,link)
+    else ticket=sessionStorage.getItem(key)
+    off=link==null && sessionStorage.getItem(key+'.off')==='1'
+    if (link!=null) sessionStorage.removeItem(key+'.off')
+  } catch {} // Private browsing may only allow the in-memory connection.
+  const [,port,token]=/^(\d{1,5})\.([\w-]+)$/.exec(ticket)||[]
+  const connected=!!token && +port>0 && +port<=65535
+  const clean = s=>token ? s.replaceAll(token,'[redacted]') : s
+  let controller=new AbortController()
+  return {
+    connected, clean,
+    get enabled() { return connected && !off },
+    enable(on) {
+      off=!on
+      controller.abort()
+      controller=new AbortController()
+      try { sessionStorage.setItem(key+'.off',on?'0':'1') } catch {}
+    },
+    async call(action,fields={}) {
+      if (!connected) throw Error(connectHint)
+      const signal=action==='ask' ? controller.signal : undefined
+      const response=await fetch('http://127.0.0.1:'+port+'/api',{
+        method:'POST', signal, credentials:'omit', cache:'no-store', redirect:'error', referrerPolicy:'no-referrer',
+        headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+        body:JSON.stringify({action,...fields})
+      }).catch(()=>null)
+      if (signal?.aborted) return null
+      if (!response || [401,403].includes(response.status)) throw Error(connectHint)
+      const data=await response.json().catch(()=>null)
+      if (signal?.aborted) return null
+      if (!response.ok || !data || data.error) throw Error(clean(String(data?.error||connectHint)).slice(0,300))
+      return data
+    }
+  }
+})()
 const get = async path=>{
   const response = await fetch(path)
   if (!response.ok) throw Error('Missing '+path)
@@ -9,7 +51,26 @@ get('./replay_rules.txt').then(r=>r.text()).then(text=>{
   $('rules').textContent = text
   if (location.hash==='#app') $('app').scrollIntoView()
 }).catch(()=>{ $('rules').textContent='Could not load replay_rules.txt' })
-const ci = get('./ci.json').then(r=>r.json()).catch(()=>null)
+const ci = get('./ci.json').then(r=>r.json()).then(data=>{
+  if (!Array.isArray(data?.checks) || !Array.isArray(data.corpus)) return null
+  const sha = data.commit, copy = $('commit')
+  if (typeof sha==='string' && /^[0-9a-f]{40}$/i.test(sha)) {
+    copy.hidden = false
+    copy.title = sha
+    copy.setAttribute('aria-label','Copy commit '+sha)
+    copy.textContent = sha.slice(0,9)
+    copy.onclick = async ()=>{
+      try {
+        await navigator.clipboard.writeText(sha)
+        copy.textContent = 'Copied'
+        setTimeout(()=>{ copy.textContent=sha.slice(0,9) },1300)
+      } catch { window.prompt('Copy commit SHA',sha) }
+    }
+  }
+  $('agent').hidden = data.agent!=='agent.json'
+  $('release').hidden = false
+  return data
+}).catch(()=>null)
 const pageSize = 64
 function add(parent, tag, cls='', text='') {
   const node = document.createElement(tag)
@@ -24,23 +85,24 @@ function button(parent, label, action, cls='link', title='') {
   if (title) b.title = title
   return b
 }
-const tab = name => document.body.dataset.tab = name
+const dismiss = () => $('inspector').hidden = true
 const byId = id => current.index.get(id)
 const refs = (s,space) => s.accesses.filter(a => a.space === space)
+const mapped = a => a.width && a.stop>a.start && a.leafOffsets?.some(x=>x!=null && x>=a.start && x<a.stop)
 const bound = s => s.members || s.box
 const inside = (s,i) => s.members ? s.members.has(i) :
   s.box && s.bounds.every(([key,[a,b]]) => a <= current.leaves[i][key] && current.leaves[i][key] <= b)
 const locationOf = s => s.line ? 'L'+s.line : s.pc ? (current.format==='SASS'?'PC ':'Byte ')+s.pc : ''
 const range = (a,b) => a===b ? a : a+'–'+b
 const unique = items => [...new Set(items)]
-let cases, saved, current, selected, leaf, visible, spaces, expanded, showIdle, subset, startAt
+let saved, current, selected, leaf, visible, spaces, expanded, showIdle, subset, startAt
+let catalogue=[], fetching, local=[]
+const maps = new Map()
 
 function load(c) {
   current = c
   $('cases').value = c.key
-  $('arch').textContent = c.arch
-  $('format').textContent = [c.format,c.kernel].filter(Boolean).join(' · ')
-  $('scope').textContent = c.scope
+  $('cases').title = [c.format,c.kernel,c.arch,c.scope].filter(Boolean).join(' · ')
   $('log').replaceChildren()
   showIdle = false
   leaf = null
@@ -50,7 +112,8 @@ function load(c) {
 function view(sites,rows,target=selected,members=null) {
   visible = sites
   spaces = rows
-  expanded = new Set(['root'])
+  dismiss()
+  expanded = new Set()
   subset = members
   leaf = subset?.length===1 ? subset[0] : null
   selected = sites.includes(target) ? target : sites[0]
@@ -73,7 +136,7 @@ function draw() {
   $('pages').value = startAt
   root.replaceChildren()
   root.style.setProperty('--cols',columns.length)
-  $('count').textContent = visible.length+' sites'
+  $('count').textContent = visible.length+' static sites'
   function track(name,cls,cell,click) {
     const row = add(root,'div','track '+cls)
     const rail = click ? button(row,name,click,'rail') : add(row,'span','rail',name)
@@ -81,18 +144,17 @@ function draw() {
       const [mark,style,tip,member] = cell(s,i) || []
       const label = '@'+s.id+'  '+s.asm+(tip?'\n'+tip:'')
       const n = mark ? button(row,mark,()=>pick(s,member),'column '+style,label)
-                     : add(row,'span','column empty',cls?'':'·')
+                     : add(row,'span','column empty',cls?'░':'')
       if (mark==='●') {
         n.textContent = ''
         add(n,'i','dot')
         n.setAttribute('aria-label',name+' · '+label)
       }
-      if (mark && cls!=='axis') n.tabIndex = -1
+      if (mark) n.tabIndex = -1
       if (selected===s) n.classList.add('current')
     })
     return rail
   }
-  track('Issuers','axis',s=>[String(s.ordinal),'',locationOf(s)]).classList.add('heading')
   const indices = subset || c.leaves.map((_,i)=>i)
   const fields = c.issuers.map(x=>x.name).filter(name=>indices.every(i=>Object.hasOwn(c.leaves[i],name)))
   const coord = (i,field) => field==null ? i : c.leaves[i][field]
@@ -103,7 +165,7 @@ function draw() {
       single ? null : ()=>{
         if (open) expanded.delete(key)
         else {
-          if (indices.length>256) for (const k of expanded) if (!key.startsWith(k+'/')) expanded.delete(k)
+          if (indices.length>256) for (const k of expanded) if (k.startsWith('root') && !key.startsWith(k+'/')) expanded.delete(k)
           expanded.add(key)
         }
         draw()
@@ -135,21 +197,41 @@ function draw() {
     const title = values.every((x,i)=>x===values[0]+i) ? label(field,values[0],values.at(-1)) : indices.length+' issuers'
     issuer(title,indices,'root')
   }
-  if (columns.some(s=>!bound(s))) track('unbound','',s=>!bound(s) && ['?','open','Issuer unbound'])
-  if (spaces.length) track('Memory','band',()=>null).classList.add('heading')
+  if (!indices.length || columns.some(s=>!bound(s))) track('unbound','',s=>(!indices.length || !bound(s)) && ['?','open','Issuer unbound'])
   let idle = 0
+  maps.clear()
   for (const {name,owner,scope} of spaces) {
-    if (!columns.some(s=>refs(s,name).length)) { idle++; if (!showIdle) continue }
-    const rail = track(name,'',s=>{
+    const used = columns.filter(s=>refs(s,name).length)
+    if (!used.length) { idle++; if (!showIdle) continue }
+    const key = 'space:'+name
+    const rail = track(name,'memory',s=>{
       const items = refs(s,name), modes = unique(items.map(a=>a.mode))
       if (!items.length) return
       const mode = modes.some(m=>!['r','w','rw'].includes(m)) ? 'open' : modes.length>1?'rw':modes[0]
-      return [{open:'?',rw:'+'}[mode]||mode,mode,items.map(a=>name+' '+a.mode+' '+a.ref).join('\n')]
-    },()=>run('replay show '+name))
-    rail.title = 'Show '+name+' · owner '+owner+' · scope '+scope
+      return [mode==='open'?'?':'▓',mode,items.map(a=>name+' '+a.mode+' '+a.ref).join('\n')]
+    },used.length ? ()=>{ expanded.has(key) ? expanded.delete(key) : expanded.add(key); draw() } : null)
+    rail.title = name+' · owner '+owner+' · scope '+scope
+    if (!used.length) continue
+    rail.classList.add('fold')
+    rail.setAttribute('aria-expanded',expanded.has(key))
+    if (expanded.has(key)) {
+      const box=add(root,'div','map')
+      maps.set(name,()=>{
+        const s = used.includes(selected) ? selected : used[0]
+        box.replaceChildren()
+        const head=add(box,'div','bytes')
+        link(head,s.id)
+        button(head,'show '+name,()=>run('replay show '+name))
+        for (const a of refs(s,name)) {
+          if (mapped(a)) matrix(box,a)
+          else add(box,'div',a.mode,a.mode+'  '+a.ref)
+        }
+      })
+    }
   }
   $('idle').hidden = !idle
   $('idle').textContent = showIdle?'Hide idle':'+'+idle+' idle'
+  for (const show of maps.values()) show()
   markLeaf()
 }
 
@@ -158,26 +240,28 @@ function markLeaf() {
 }
 function pick(s,member=null,focus=true) {
   if (!s) return
-  if (focus) tab('inspector')
-  if (!visible.includes(s)) return view(current.sites,current.spaces,s)
+  if (!visible.includes(s)) view(current.sites,current.spaces,s)
   selected = s
   leaf = subset?.length===1 ? subset[0] : member
   const pos = visible.indexOf(s)
   if (pos<startAt || pos>=startAt+pageSize) draw()
   const i = pos-startAt
   $('site').textContent = '@'+s.id
+  $('instruction').textContent = s.asm
+  $('instruction').title = s.asm
   $('prev').disabled = !pos
   $('next').disabled = pos===visible.length-1
   $('rows').querySelectorAll('.current').forEach(n=>n.classList.remove('current'))
   $('rows').querySelectorAll('.column:nth-child('+(i+2)+')').forEach(n=>n.classList.add('current'))
   markLeaf()
-  const plot = $('plot'), axis = $('rows').firstChild, cell = axis.children[i+1]
+  const plot = $('plot'), row = $('rows').firstChild, cell = row.children[i+1]
   const left = cell.getBoundingClientRect().left - plot.getBoundingClientRect().left
-  if (left < axis.firstChild.offsetWidth || left+cell.offsetWidth>plot.clientWidth) {
-    const cells = Math.floor((plot.clientWidth-axis.firstChild.offsetWidth)/cell.offsetWidth)
+  if (left < row.firstChild.offsetWidth || left+cell.offsetWidth>plot.clientWidth) {
+    const cells = Math.floor((plot.clientWidth-row.firstChild.offsetWidth)/cell.offsetWidth)
     plot.scrollLeft = cell.offsetWidth*(i-Math.floor(cells/2))
   }
-  inspect(s)
+  for (const show of maps.values()) show()
+  if (focus || !$('inspector').hidden) inspect(s)
 }
 function link(parent,id) {
   return button(parent,'@'+id,()=>pick(byId(id)),'link',byId(id)?.asm)
@@ -235,6 +319,7 @@ function relation(parent,d,open) {
   add(details,'code','condition',[d.condition,order,'Static '+d.status+' · '+d.order+' order'].filter(Boolean).join('\n'))
 }
 function inspect(s) {
+  $('inspector').hidden=false
   const info = $('info')
   info.replaceChildren()
   const source = add(info,'article')
@@ -274,7 +359,7 @@ function inspect(s) {
       add(row,'b',a.mode,a.mode)
       add(row,'span','',a.ref.replace('   width ',' · '))
     }
-    for (const a of s.accesses) if (a.leafOffsets && a.width && a.start!=null && a.stop!=null) matrix(accesses,a)
+    for (const a of s.accesses) if (mapped(a)) matrix(accesses,a)
   }
   const deps = current.conflicts.filter(d=>[d.from,d.to].includes(s.id))
   if (deps.length) {
@@ -283,26 +368,132 @@ function inspect(s) {
     paged(article,deps,(box,page)=>page.forEach((d,i)=>relation(box,d,i===0)))
   }
   info.scrollTop = 0
-  $('examples').replaceChildren()
-  for (const [label,cmd] of [['spaces','replay list spaces'],['ops','replay list ops'],['show @'+s.id,'replay show @'+s.id],
-    current.check?['conflicts','async list conflicts']:['unresolved','replay list unresolved']])
-    button($('examples'),label,()=>run(cmd),'',cmd)
 }
 
-// Only these local queries are evaluated. The input never enters a shell.
+// Commands query saved records. The bridge accepts only list, open and ask.
 const history = []
-let cursor, draft
+let cursor=0, draft=''
 const line = (parent,value,cls='')=>add(parent,'div',cls,value)
+class CommandError extends Error {}
+function fail(message='Unsupported query. Try help for the saved commands.') { throw new CommandError(message) }
+
+async function connect(refresh=false) {
+  if (!refresh && catalogue.length) return
+  if (!fetching) fetching=luna.call('list').then(({cases})=>{
+    if (!Array.isArray(cases)) throw Error(connectHint)
+    catalogue=cases.filter(r=>typeof r?.name==='string' && r.name)
+    $('corpus')?.remove()
+    const group=add($('cases'),'optgroup')
+    group.id='corpus'
+    group.label='Corpus'
+    for (const {name} of catalogue) add(group,'option','',name).value='corpus:'+name
+    $('cases').value=current.key
+  }).finally(()=>{fetching=null})
+  await fetching
+}
+
+async function listCases(out,filter) {
+  if (luna.connected) {
+    try { await connect() } catch (e) { line(out,e.message,'open') }
+  }
+  const available=new Map([...saved,...local].map(c=>[c.id,{name:c.id,format:c.format}]))
+  for (const c of catalogue) available.set(c.name,c)
+  const records=[...available.values()].filter(c=>(c.name+' '+c.format).toLowerCase().includes(filter.toLowerCase()))
+  if (!records.length) fail('No matching cases. Try replay list.')
+  line(out,records.length+' cases','muted')
+  paged(out,records,(box,page)=>{
+    for (const {name,format} of page) {
+      button(box,name,()=>run('open '+name))
+      box.append('  '+(format||'')+'\n')
+    }
+  })
+}
+
+async function choose(out,name) {
+  const file=[...local,...saved].find(c=>c.id===name)
+  if (luna.connected && !file) await connect()
+  let c=file
+  if (catalogue.some(r=>r.name===name)) {
+    if (current.key==='corpus:'+name) return
+    const wait=line(out,'Opening…','muted')
+    try {
+      const data=await luna.call('open',{case:name})
+      if (!out.isConnected || $('log').lastChild!==out) return false
+      c=prepare(data)[0]
+      c.key='corpus:'+name
+      c.id=name
+    } finally { wait.remove() }
+  }
+  if (!c) fail('Unknown case '+name+'. Try replay list.'+(luna.connected?'':' '+connectHint))
+  if (c!==current) {
+    load(c)
+    $('log').append(out)
+  }
+}
+
+async function ask(out,question,command='',error='') {
+  if (!luna.enabled) return line(out,luna.connected?'Luna is off. Type agent on.':connectHint,'muted')
+  const note=line(out,'Luna …','muted')
+  const imported=local.includes(current)
+  try {
+    const result=await luna.call('ask',{case:imported?'':current.id,site:imported?'':selected.id,question,command,error})
+    if (!result || !luna.enabled) return note.remove()
+    if (typeof result.answer!=='string') throw Error('No answer received.')
+    note.className=''
+    note.textContent='Luna · '+luna.clean(result.answer.trim())
+  } catch (e) { note.textContent='Luna · '+e.message }
+}
+
+function definition(out) {
+  const link=add(out,'a','link','agent.json ↓')
+  link.href='./agent.json'
+  link.download='agent.json'
+}
+
+async function dispatch(out,text) {
+  const input=text.replace(/^\.\/(?:clis\/cli\s+)?/,'')
+  if (input==='agent') {
+    line(out,luna.enabled?'Luna on':'Luna off','muted')
+    if (!luna.connected) line(out,connectHint)
+    return definition(out)
+  }
+  const toggle=/^(?:replay\s+)?agent\s+(on|off)$/i.exec(input)
+  if (toggle) {
+    const on=toggle[1].toLowerCase()==='on'
+    if (on) await connect(true)
+    luna.enable(on)
+    return line(out,on?'Luna on · '+catalogue.length+' cases':'Luna off','muted')
+  }
+  const direct=/^(?:ask|luna)(?:\s+(.*))?$/i.exec(input)
+  if (direct) return direct[1] ? ask(out,direct[1]) : line(out,'Use ask QUESTION or luna QUESTION.','muted')
+  const words=input.split(/\s+/)
+  const [type,action,topic]=words
+  if (type==='open') {
+    if (!action) fail('Use open CASE.')
+    if (await choose(out,words.slice(1).join(' '))===false) return
+    return query(out,['replay','viz','extend'])
+  }
+  if (['replay','async'].includes(type)) {
+    if (action==='list' && !['ops','issuers','spaces','unresolved'].includes(topic))
+      return listCases(out,words.slice(2).filter(w=>!['--all','cases'].includes(w)).join(' '))
+    if (action && !['list','show','viz','check','agent','ci'].includes(action)) {
+      if (await choose(out,action)===false) return
+      if (!topic) words.push('viz','extend')
+    }
+  }
+  return query(out,words)
+}
+
 function query(out,words) {
   const c = current
   const say = (text,cls)=>line(out,text,cls)
-  const fail = () => say('Unsupported query. Try help for the saved commands.','open')
   const cmd = (label,text=label) => button(out,label,()=>run(text))
   if (words.join(' ')==='help') {
-    say('Saved records only · click to run · ↑ ↓ history · clear')
+    say('agent · agent on · agent off · ask QUESTION · luna QUESTION')
+    say('replay list [FILTER] · open CASE · ↑ ↓ history · clear')
     say('Use replay [CASE] or async [CASE]. The selected case is the default.','muted')
     for (const entry of ['replay list','replay list spaces','replay list issuers','replay list ops','replay list unresolved',
-      'replay show @'+selected.id,'replay show --raw','replay viz extend','replay check','replay ci','async list conflicts','async check']) {
+      'replay show @'+selected.id,'replay show --raw','replay viz extend','replay check','replay ci','replay agent','async list conflicts','async check']) {
       cmd(entry)
       out.append('\n')
     }
@@ -313,10 +504,19 @@ function query(out,words) {
   if (!['replay','async'].includes(type)) return fail()
   if (words[0]===c.id) words.shift()
   const action = words.shift() || 'list'
-  if (type==='replay' && action==='ci' && !words.length) {
-    say('Archived CI','muted')
+  if (type==='replay' && action==='agent' && !words.length) {
+    return get('./agent.json').then(r=>r.json()).then(({prompt})=>{
+      definition(out)
+      if (typeof prompt==='string') say(prompt)
+    }).catch(()=>say('Agent export unavailable.','open'))
+  }
+  if (type==='replay' && action==='ci' && (!words.length || words.join(' ')==='--all')) {
     return ci.then(data=>{
       if (!data) return say('CI archive unavailable.','open')
+      say('Archived CI','muted')
+      if (/^replay-[\w.:+-]+$/.test(data.run)) say('run      '+data.run)
+      if (!$('commit').hidden) say('commit   '+data.commit)
+      if (/^\.\/clis\/cli replay ci(?: --all)?$/.test(data.command)) say('command  '+data.command)
       for (const {name,passed,total} of data.checks)
         say(String(passed+'/'+total).padEnd(12)+name,passed===total?'good':'open')
       say('Static rebuilds · executable sections or modules · execution unchecked','muted')
@@ -331,16 +531,10 @@ function query(out,words) {
     })
   }
   if (type==='replay' && action==='show' && words.join(' ')==='--raw') {
-    if (!c.raw) return say('No raw .replay in this export.','open')
+    if (!c.raw) fail('No raw .replay in this export.')
     return paged(out,c.raw,(box,text)=>line(box,text),262144)
   }
-  if (action==='list' && (!words.length || words.join(' ')==='cases')) {
-    for (const record of cases) {
-      cmd(record.id,'replay '+record.id+' viz extend')
-      out.append('  '+record.format+' · '+record.sites.length+' sites\n')
-    }
-    return
-  }
+  if (action==='list' && (!words.length || words.join(' ')==='cases')) return listCases(out,'')
   const args = [], opts = {}
   while (words.length) {
     const word = words.shift()
@@ -349,13 +543,14 @@ function query(out,words) {
   }
   const [topic,ref] = args
   if (type==='async') {
-    if (!c.check) return say('No archived Async check for this case.','open')
+    if (!c.check) fail('No archived Async check for this case.')
     if (!['list','show','check'].includes(action) || action==='list' && topic!=='conflicts' ||
         action==='check' && args.length || args.length>2 || opts.issuer) return fail()
     const {verdict,coverage,proven} = c.check
     say('Archived · '+verdict+' · '+proven+'/'+c.conflicts.length+' dependencies proved · '+coverage+' coverage','muted')
     if (action==='check') return
     const ids = action==='show'?args:args.slice(1)
+    if (ids.some(id=>!byId(id))) fail('Unknown site. Try replay list ops.')
     const deps = c.conflicts.filter(d=>(!opts.space || d.space===opts.space) && ids.every(id=>[d.from,d.to].includes(id)))
     if (!deps.length) say('No matching recorded conflicts.')
     paged(out,deps,(box,page)=>page.forEach(d=>relation(box,d,action==='show')))
@@ -383,12 +578,12 @@ function query(out,words) {
   else return fail()
   let rows = c.sites, members = null
   const named = c.spaces.filter(space=>!opts.space || space.name===opts.space)
-  if (!named.length) return say('Unknown space or site. Try replay list spaces or replay list ops.','open')
+  if (!named.length) fail('Unknown space or site. Try replay list spaces or replay list ops.')
   if (opts.issuer) {
     const m = /^(\w+)(?:\[(\d+)\])?$/.exec(opts.issuer)
-    if (!rows.some(bound)) return say('Issuers unbound.','open')
+    if (!rows.some(bound)) fail('Issuers unbound.')
     members = c.leaves.map((p,i)=>i).filter(i=>m && Object.hasOwn(c.leaves[i],m[1]) && (m[2]==null || c.leaves[i][m[1]]===+m[2]))
-    if (!members.length) return say('Unknown issuer. Try replay list issuers.','open')
+    if (!members.length) fail('Unknown issuer. Try replay list issuers.')
     rows = rows.filter(s=>members.some(i=>inside(s,i)))
     say('Potential before guards · '+opts.issuer,'muted')
   }
@@ -421,29 +616,26 @@ function query(out,words) {
     }
   }))
 }
-function run(text) {
-  text = text.trim()
+async function run(text) {
+  text = luna.clean(text.trim())
   if (!text) return
   history.push(text)
   if (history.length>100) history.shift()
   cursor = history.length
   const log = $('log')
-  tab('terminal')
+  dismiss()
   if (text==='clear') return log.replaceChildren()
-  const words = text.replace(/^\.\/(?:clis\/cli\s+)?/,'').split(/\s+/)
-  const record = cases.find(c=>c.id===words[1])
-  if (record && record!==current && ['replay','async'].includes(words[0])) load(record)
   const out = add(log,'div')
   line(out,text,'prompt')
-  const result = query(out,words)
   if (log.childElementCount>12) log.firstChild.remove()
-  Promise.resolve(result).then(()=>{
-    if (log.lastChild===out) log.scrollTop += out.getBoundingClientRect().top-log.getBoundingClientRect().top-10
-  })
-}
-function start(c) {
-  load(c)
-  run(c.check?'async '+c.id+' list conflicts':'replay '+c.id+' show @'+selected.id)
+  const terminal=$('terminal')
+  terminal.scrollTop=terminal.scrollHeight
+  try { await dispatch(out,text) }
+  catch (e) {
+    line(out,e.message,'open')
+    if (e instanceof CommandError && luna.enabled && out.isConnected) await ask(out,'',text,e.message)
+  }
+  if (log.lastChild===out) terminal.scrollTop += out.getBoundingClientRect().top-terminal.getBoundingClientRect().top-10
 }
 
 // Validate before replacing the active records. No paths from an export are read.
@@ -468,7 +660,7 @@ function prepare(data,local=false) {
     for (const p of c.leaves) check(p && Object.keys(p).length<=24 && Object.values(p).every(int))
     c.index = new Map()
     c.key = local?'local:'+i:c.id
-    c.sites.forEach((s,j)=>{
+    c.sites.forEach(s=>{
       check(text(s.id) && text(s.asm) && !c.index.has(s.id) && list(s.accesses,128) && list(s.open,256) && s.open.every(text))
       fields(s,'issuer line pc ranges guard bytes path reads operands')
       if (s.targets) check(list(s.targets,256) && s.targets.every(text))
@@ -486,7 +678,6 @@ function prepare(data,local=false) {
           check(int(a.width) && a.width>0 && int(a.start) && int(a.stop))
         }
       }
-      s.ordinal=j
       c.index.set(s.id,s)
     })
     for (const d of c.conflicts) {
@@ -498,12 +689,15 @@ function prepare(data,local=false) {
 }
 
 get('./data.json').then(r=>r.json()).then(data=>{
-  cases = saved = prepare(data)
-  for (const c of cases) add($('cases'),'option','',c.id).value = c.key
-  let local = []
+  saved = prepare(data)
+  for (const c of saved) add($('cases'),'option','',c.id).value = c.key
   $('cases').onchange = e=>{
-    cases = local.some(c=>c.key===e.target.value) ? local : saved
-    start(cases.find(c=>c.key===e.target.value))
+    const key=e.target.value
+    if (key.startsWith('corpus:')) {
+      $('cases').value=current.key
+      return run('open '+key.slice(7))
+    }
+    load([...saved,...local].find(c=>c.key===key))
   }
   $('open').onclick = ()=>$('file').click()
   $('file').onchange = async e=>{
@@ -513,27 +707,34 @@ get('./data.json').then(r=>r.json()).then(data=>{
     try {
       if (file.size>32*1024*1024) throw Error('Choose a JSON export up to 32 MiB.')
       const records=prepare(JSON.parse(await file.text()),true)
-      $('cases').querySelector('optgroup')?.remove()
+      $('imports')?.remove()
       const group=add($('cases'),'optgroup')
+      group.id='imports'
       group.label='Local JSON'
       for (const c of records) add(group,'option','','Local · '+c.id).value=c.key
-      cases=local=records
-      start(cases[0])
+      local=records
+      load(local[0])
     } catch (error) {
       line($('log'),error instanceof SyntaxError?'Invalid JSON.':error.message,'open')
-      tab('terminal')
-      $('log').scrollTop=$('log').scrollHeight
+      dismiss()
+      $('terminal').scrollTop=$('terminal').scrollHeight
     }
   }
-  $('pages').onchange = e=>pick(visible[+e.target.value])
+  $('pages').onchange = e=>pick(visible[+e.target.value],null,false)
   $('prev').onclick = ()=>pick(visible[visible.indexOf(selected)-1],leaf)
   $('next').onclick = ()=>pick(visible[visible.indexOf(selected)+1],leaf)
   $('idle').onclick = ()=>{ showIdle=!showIdle; draw() }
   $('reset').onclick = ()=>view(current.sites,current.spaces)
-  $('termTab').onclick = ()=>tab('terminal')
-  $('infoTab').onclick = ()=>tab('inspector')
+  $('close').onclick = dismiss
+  $('site').onclick = ()=>inspect(selected)
   document.querySelectorAll('[data-cmd]').forEach(b=>b.onclick=()=>run(b.dataset.cmd))
   const input = $('input')
+  $('terminal').onclick=e=>{
+    if (!e.target.closest('a,button,summary') && !getSelection().toString()) {
+      dismiss()
+      input.focus({preventScroll:true})
+    }
+  }
   input.form.onsubmit = e=>{ e.preventDefault(); run(input.value); input.value='' }
   input.onkeydown = e=>{
     if (!['ArrowUp','ArrowDown'].includes(e.key)) return
@@ -543,12 +744,26 @@ get('./data.json').then(r=>r.json()).then(data=>{
     input.value = history[cursor] ?? draft
   }
   document.onkeydown = e=>{
+    if (e.key==='Escape') dismiss()
     if (e.target===input || e.target.tagName==='SELECT' || e.ctrlKey || e.altKey || e.metaKey || $('app').getBoundingClientRect().top>innerHeight) return
     if (e.key==='ArrowLeft') { e.preventDefault(); $('prev').click() }
     if (e.key==='ArrowRight') { e.preventDefault(); $('next').click() }
-    if (e.key==='/') { e.preventDefault(); tab('terminal'); input.focus() }
+    if (e.key==='/') { e.preventDefault(); dismiss(); input.focus() }
   }
-  start(cases[0])
+  const divider=$('divider'), work=$('work')
+  function split(y) {
+    work.style.setProperty('--split',100*(y-work.getBoundingClientRect().top-6)/work.clientHeight+'%')
+  }
+  divider.onpointerdown=e=>divider.setPointerCapture(e.pointerId)
+  divider.onpointermove=e=>{ if (divider.hasPointerCapture(e.pointerId)) split(e.clientY) }
+  divider.ondblclick=()=>work.style.removeProperty('--split')
+  divider.onkeydown=e=>{
+    if (!['ArrowUp','ArrowDown'].includes(e.key)) return
+    e.preventDefault()
+    split(divider.getBoundingClientRect().top+6+(e.key==='ArrowUp'?-20:20))
+  }
+  load(saved[0])
+  if (luna.connected) connect().catch(()=>{})
 }).catch(error=>{
   $('rows').textContent = 'Could not display the saved records.'
   console.error(error)

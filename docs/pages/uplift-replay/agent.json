@@ -1,0 +1,30 @@
+{
+  "schema": "replay-agent/v1",
+  "scope": "Static Replay structure, site identity, issuer topology, declared memory references and factoring.",
+  "prompt": "Stress the pinned Replay importer. Keep the importer, verifier and registry unchanged for the baseline. Use previously unseen compiled inputs and vary one feature at a time. Include irregular layouts, per-issuer guards, repeated storage and nested loops. Try an independently defined topology and operation set in an experimental registry. Record any guessed effects as assumptions.\n\nCompare the source and the saved Replay with an independent reference. Check instruction identity, original byte positions where available, per-issuer order, predicate producers and polarity, addresses, aliases and ownership. Ranges may select issuers or count iterations. Buffer names must never be range domains. Change the stage count while holding trip counts fixed. Confirm that the addresses change and issue multiplicity stays fixed. Expand only small slices and compare them exactly. For large loops, check the symbolic count and sampled boundaries without flattening.\n\nReport the first mismatch with the source location, Replay site and a repeatable command. Separate unsupported input, missing launch state and unresolved semantics from mismatches. A successful structural rebuild gives no execution, ordering across issuers or equivalence proof. With public files alone, check the saved records and report native tests as unavailable.",
+  "public": {
+    "records": "data.json",
+    "results": "ci.json",
+    "post": "replay_rules.txt",
+    "queries": ["replay list", "replay list issuers", "replay list spaces", "replay list ops", "replay show @SITE", "replay show --raw", "replay viz extend", "replay ci", "async list conflicts"]
+  },
+  "native": {
+    "requires": "Authorized checkout at commit, toolchains and local input corpus. Use a fresh output directory per import.",
+    "commands": {
+      "baseline": ["./clis/cli", "replay", "ci", "--all", "--out", "RUN"],
+      "import": ["./clis/cli", "uplift", "run", "INPUT", "-o", "BUNDLE"],
+      "sections": ["./clis/cli", "uplift", "run", "INPUT", "--all", "-o", "RUN"],
+      "with_launch": ["./clis/cli", "uplift", "run", "INPUT", "--launch", "LAUNCH", "-o", "BUNDLE"],
+      "raw": ["./clis/cli", "replay", "BUNDLE", "show", "--raw"],
+      "inspect": ["./clis/cli", "replay", "BUNDLE", "show", "@SITE"],
+      "verify": ["./clis/cli", "uplift", "verify", "BUNDLE"],
+      "export": ["./clis/cli", "replay", "BUNDLE", "export"]
+    },
+    "notes": "INPUT is a file path. BUNDLE is a single case or one section directory. Supply launch parameters where required. Check output and exit status together. OPEN can accompany a structurally valid import."
+  },
+  "result": {
+    "format": "JSON Lines, one record per input or comparison",
+    "fields": ["commit", "input_sha256", "format", "command", "status", "site", "source_location", "expected", "observed", "assumptions"],
+    "status": ["match", "mismatch", "open", "unsupported", "unavailable"]
+  }
+}
