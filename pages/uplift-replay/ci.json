@@ -12,8 +12,8 @@
     },
     {
       "name": "Ranges, packed coordinates and import checks",
-      "passed": 43,
-      "total": 43
+      "passed": 55,
+      "total": 55
     }
   ],
   "corpus": [
@@ -71,6 +71,7 @@
     "GCN      52,885 sites lack a LoP binding",
     "SPU      1,193 words remain raw",
     "SPIR-V   332 modules lack launch bindings",
-    "SASS     58 sections with truncated ELF program tables"
+    "SASS     58 sections with truncated ELF program tables",
+    "SASS     29,943 text/JSON decoder differences recorded"
   ]
 }
