@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>uplift-replay · sam_mac</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+</head>
+<body data-tab="terminal">
+  <article id="post">
+    <nav aria-label="Post">
+    <h1>
+      <svg viewBox="0 0 28 24" aria-hidden="true">
+        <path d="M2 5h24M2 12h24M2 19h24" stroke="#6a737f"/>
+        <g fill="currentColor" stroke="none"><circle cx="7" cy="5" r="3"/><circle cx="20" cy="12" r="3"/><circle cx="12" cy="19" r="3"/></g>
+      </svg>
+      uplift-replay
+    </h1>
+    <span id="author">by sam_mac</span>
+    <a href="#app">Open app ↓</a>
+    </nav>
+    <pre id="rules"></pre>
+  </article>
+  <nav id="app" aria-label="Replay records">
+    <a href="#post">↑ Post</a>
+    <div class="picker">
+      <select id="cases" aria-label="Saved case"></select>
+      <span id="arch"></span>
+    </div>
+    <button id="open" title="Open a CLI export in this browser">Open JSON</button>
+    <input type="file" id="file" accept=".json,application/json" hidden>
+    <span class="lock">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="8" width="12" height="10" rx="2"/><path d="M6.5 8V6a3.5 3.5 0 017 0v2"/></svg>
+      Read only
+    </span>
+  </nav>
+  <main>
+    <section id="timeline" aria-label="Replay timeline">
+      <header>
+        <h2><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h7m-7 6h14m-7 6h7M13 2v4M7 14v4"/></svg>Timeline</h2>
+        <span id="count"></span>
+        <select id="pages" aria-label="Site range" hidden></select>
+        <button id="reset" hidden>Show all</button>
+        <span class="spacer"></span>
+        <button id="prev" title="Previous site (←)" aria-label="Previous site"><svg viewBox="0 0 20 20"><path d="m12 5-5 5 5 5"/></svg></button>
+        <code id="site"></code>
+        <button id="next" title="Next site (→)" aria-label="Next site"><svg viewBox="0 0 20 20"><path d="m8 5 5 5-5 5"/></svg></button>
+      </header>
+      <div id="plot" tabindex="0" aria-label="Sites in file order. Use left and right arrows to step.">
+        <div id="rows">Loading saved records…</div>
+      </div>
+      <div id="key">
+        <span><b class="dot"></b> issuer</span>
+        <span><b class="r">r</b> read</span>
+        <span><b class="w">w</b> write</span>
+        <span><b class="rw">+</b> mixed</span>
+        <span><b class="open">?</b> open</span>
+        <span class="spacer"></span>
+        <button id="idle"></button>
+      </div>
+    </section>
+    <div id="tabs">
+      <button id="termTab">Terminal</button>
+      <button id="infoTab">Inspector</button>
+    </div>
+    <section id="inspector" aria-label="Selected site">
+      <header>
+        <h2><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 3H3v14h4M13 3h4v14h-4M7 10h6"/></svg>Inspector</h2>
+        <span class="spacer"></span>
+        <span id="format"></span>
+      </header>
+      <div id="info"></div>
+    </section>
+    <section id="terminal" aria-label="Read-only terminal">
+      <header>
+        <h2><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m3 5 5 5-5 5m7 0h7"/></svg>Terminal</h2>
+        <div id="examples"></div>
+        <span class="spacer"></span>
+        <button data-cmd="replay ci">CI</button>
+        <button data-cmd="help">help</button>
+        <button data-cmd="clear" title="Clear terminal" aria-label="Clear terminal"><svg viewBox="0 0 20 20"><path d="M3 5h14M8 5V3h4v2m3 0-1 12H6L5 5m4 3v6m2-6v6"/></svg></button>
+      </header>
+      <div id="log" role="log" tabindex="0" aria-label="Command results"></div>
+      <form autocomplete="off">
+        <label for="input">$</label>
+        <input id="input" aria-label="Replay or Async command" placeholder="Type a command or try help" spellcheck="false" autocapitalize="off" maxlength="320">
+        <button title="Run command (Enter)" aria-label="Run command"><svg viewBox="0 0 20 20"><path d="M16 4v8H4m4-4-4 4 4 4"/></svg></button>
+      </form>
+    </section>
+  </main>
+  <footer><span id="scope"></span><span>Static records · No runtime timing</span></footer>
+</body>
+</html>

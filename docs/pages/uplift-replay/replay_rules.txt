@@ -1,0 +1,58 @@
+
+the rule is maximum genrality in the order/ topology / memspace defintions - basically anything with instruction execution and memspaces can be instantited / uplifted over us. we match the read / write for the declared reg op in the memspace, as well as issue scope , and simply instantitate it in its splayed out order in the original binary . we only instantate topo / insturciton issued threads, no memspaces, over pure range - buffeirng is implied by memspace extents ( we shoudl still be able ot freely ref memspaces ) . 
+
+
+  • Order: Preserve original instruction order per issuer, including branches, predicates and symbolic loop iterations. Cross-issuer
+    ordering comes from Async.
+
+  • Memory: Allow arbitrary indexed cells, aliasing, ownership and dynamically resolved addresses.
+  • Factoring: Everything must be exactly expandable while remaining rolled by default.
+
+aggressively factor as much is as programmaticly possible by construcito - e.g 
+
+  arch('example')
+
+  resource('group', 128)
+  resource('wave', 8)
+  resource('lane', 64)
+
+  range('g', 'group', 0, 128)
+  range('w', 'wave', 0, 8)
+  range('l', 'lane', 0, 64)
+
+  leaf('thread', {
+      'group': '{g}',
+      'wave':  '{w}',
+      'lane':  '{l}'
+  })
+
+  range('i', 'iteration', 0, 4096)
+  range('j', 'unrolled', 0, 16)
+
+  op('load', {
+      'src': 'global[index[g,w,l,i] + 4*j]',
+      'dst': 'register[j]',
+      'guard': '@predicate(g,w,l,i,j)'
+  }, 'thread')
+
+  op('store', {
+      'src': 'register[j]',
+      'dst': 'shared[i%2,w,l,j]'
+  }, 'thread')
+
+  endrange()
+  endrange()
+  endrange()
+  endrange()
+  endrange()
+
+
+
+
+
+
+agetns can gues the regsityr defintiosn , as a genral rule , be as specific as posisbel with the memspaces and ithreads ( down to the level asm needs ) in uplfit . we can discard / shelve unused memsapces if they are not search relevant .  for the cli , we basically only depend on the registyr defintion / mahcine  state. we do not need to audit in repaly , we only audit mempaces + topology - exact async semntic are on async , they just pass thru us. uplift/ handles reconstruct.   we can incldue the symbols or smth . 
+
+
+ci tests - stress test by exporting a softly definiable registyr and arch definiton ( i.e  , not merged to the hard / verifiable stuff ) , and askign an agetn to define from existing binaries, and check we can properly rep it in replay . inlcude things like stressign we factor well , can freely define and plug in ranges / arches, e.t.c. 
+
