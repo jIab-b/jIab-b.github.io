@@ -1,44 +1,50 @@
 'use strict'
 const $ = id => document.getElementById(id)
-const connectHint = 'From bb, run ./replay agent on and use the tab it opens.'
+const connectHint = 'Allow local network access for this page, then type agent on.'
 const luna = (() => {
-  const key='uplift-replay.luna'
-  const link=new URLSearchParams(location.hash.split('?')[1]).get('luna')
-  if (link!=null) window.history.replaceState(null,'','#app')
-  let ticket=link, off=false
+  const base='http://127.0.0.1:17860'
+  const options={credentials:'omit', cache:'no-store', redirect:'error', referrerPolicy:'no-referrer'}
+  if (location.hash.startsWith('#app?luna=')) window.history.replaceState(null,'','#app')
+  let token='', off=false, connecting, controller=new AbortController()
   try {
-    if (link!=null) sessionStorage.setItem(key,link)
-    else ticket=sessionStorage.getItem(key)
-    off=link==null && sessionStorage.getItem(key+'.off')==='1'
-    if (link!=null) sessionStorage.removeItem(key+'.off')
-  } catch {} // Private browsing may only allow the in-memory connection.
-  const [,port,token]=/^(\d{1,5})\.([\w-]+)$/.exec(ticket)||[]
-  const connected=!!token && +port>0 && +port<=65535
+    sessionStorage.removeItem('uplift-replay.luna')
+    off=sessionStorage.getItem('uplift-replay.luna.off')==='1'
+  } catch {}
   const clean = s=>token ? s.replaceAll(token,'[redacted]') : s
-  let controller=new AbortController()
+  async function handshake() {
+    const r=await fetch(base+'/session',options).catch(()=>null)
+    const data=r?.ok && await r.json().catch(()=>null)
+    if (typeof data?.token!=='string' || !data.token) throw Error(connectHint)
+    token=data.token
+  }
+  async function call(action,fields={},retry=true) {
+    const signal=action==='ask' ? controller.signal : undefined
+    if (!token) await (connecting ??= handshake().finally(()=>{connecting=null}))
+    if (signal?.aborted) return null
+    const response=await fetch(base+'/api',{
+      ...options, method:'POST', signal, body:JSON.stringify({action,...fields}),
+      headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'}
+    }).catch(()=>null)
+    if (signal?.aborted) return null
+    if (!response || [401,403].includes(response.status)) {
+      token=''
+      if (response?.status===401 && retry) return call(action,fields,false)
+      throw Error(connectHint)
+    }
+    const data=await response.json().catch(()=>null)
+    if (signal?.aborted) return null
+    if (!response.ok || !data || data.error) throw Error(clean(String(data?.error||connectHint)).slice(0,300))
+    return data
+  }
   return {
-    connected, clean,
-    get enabled() { return connected && !off },
+    call,clean,
+    get connected() { return !!token },
+    get enabled() { return !off },
     enable(on) {
       off=!on
       controller.abort()
       controller=new AbortController()
-      try { sessionStorage.setItem(key+'.off',on?'0':'1') } catch {}
-    },
-    async call(action,fields={}) {
-      if (!connected) throw Error(connectHint)
-      const signal=action==='ask' ? controller.signal : undefined
-      const response=await fetch('http://127.0.0.1:'+port+'/api',{
-        method:'POST', signal, credentials:'omit', cache:'no-store', redirect:'error', referrerPolicy:'no-referrer',
-        headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
-        body:JSON.stringify({action,...fields})
-      }).catch(()=>null)
-      if (signal?.aborted) return null
-      if (!response || [401,403].includes(response.status)) throw Error(connectHint)
-      const data=await response.json().catch(()=>null)
-      if (signal?.aborted) return null
-      if (!response.ok || !data || data.error) throw Error(clean(String(data?.error||connectHint)).slice(0,300))
-      return data
+      try { sessionStorage.setItem('uplift-replay.luna.off',on?'0':'1') } catch {}
     }
   }
 })()
@@ -197,7 +203,10 @@ function draw() {
     const title = values.every((x,i)=>x===values[0]+i) ? label(field,values[0],values.at(-1)) : indices.length+' issuers'
     issuer(title,indices,'root')
   }
-  if (!indices.length || columns.some(s=>!bound(s))) track('unbound','',s=>(!indices.length || !bound(s)) && ['?','open','Issuer unbound'])
+  if (c.rolled) {
+    const rail=track(c.leafCount+' rolled','',s=>s.issuer ? ['●','',s.issuer] : ['?','open','Unbound selector'],()=>run('replay list issuers'))
+    rail.title='Declared issuers · show topology'
+  } else if (!indices.length || columns.some(s=>!bound(s))) track('unbound','',s=>(!indices.length || !bound(s)) && ['?','open','Issuer unbound'])
   let idle = 0
   maps.clear()
   for (const {name,owner,scope} of spaces) {
@@ -375,7 +384,7 @@ const history = []
 let cursor=0, draft=''
 const line = (parent,value,cls='')=>add(parent,'div',cls,value)
 class CommandError extends Error {}
-function fail(message='Unsupported query. Try help for the saved commands.') { throw new CommandError(message) }
+function fail(message='Unrecognized Replay command.') { throw new CommandError(message) }
 
 async function connect(refresh=false) {
   if (!refresh && catalogue.length) return
@@ -393,9 +402,7 @@ async function connect(refresh=false) {
 }
 
 async function listCases(out,filter) {
-  if (luna.connected) {
-    try { await connect() } catch (e) { line(out,e.message,'open') }
-  }
+  try { await connect() } catch (e) { line(out,e.message,'open') }
   const available=new Map([...saved,...local].map(c=>[c.id,{name:c.id,format:c.format}]))
   for (const c of catalogue) available.set(c.name,c)
   const records=[...available.values()].filter(c=>(c.name+' '+c.format).toLowerCase().includes(filter.toLowerCase()))
@@ -411,7 +418,7 @@ async function listCases(out,filter) {
 
 async function choose(out,name) {
   const file=[...local,...saved].find(c=>c.id===name)
-  if (luna.connected && !file) await connect()
+  if (!file) await connect()
   let c=file
   if (catalogue.some(r=>r.name===name)) {
     if (current.key==='corpus:'+name) return
@@ -424,23 +431,38 @@ async function choose(out,name) {
       c.id=name
     } finally { wait.remove() }
   }
-  if (!c) fail('Unknown case '+name+'. Try replay list.'+(luna.connected?'':' '+connectHint))
+  if (!c) fail('Unknown case '+name+'. Try replay list.')
   if (c!==current) {
     load(c)
     $('log').append(out)
   }
 }
 
+function answer(note,text) {
+  const names=new Set([...catalogue.map(c=>c.name),...saved.map(c=>c.id)])
+  note.className=''
+  note.textContent='Luna · '
+  let name=current.id
+  for (const part of text.split(/(@?[\w][\w.:-]*[\w]|\w)/)) {
+    if (names.has(part)) {
+      name=part
+      button(note,part,()=>run('open '+part))
+    } else if (part.startsWith('@') && (name!==current.id || byId(part.slice(1)))) {
+      const cmd='replay '+name+' show '+part
+      button(note,part,()=>run(cmd))
+    } else note.append(part)
+  }
+}
+
 async function ask(out,question,command='',error='') {
-  if (!luna.enabled) return line(out,luna.connected?'Luna is off. Type agent on.':connectHint,'muted')
+  if (!luna.enabled) return line(out,'Luna is off. Type agent on.','muted')
   const note=line(out,'Luna …','muted')
   const imported=local.includes(current)
   try {
     const result=await luna.call('ask',{case:imported?'':current.id,site:imported?'':selected.id,question,command,error})
     if (!result || !luna.enabled) return note.remove()
     if (typeof result.answer!=='string') throw Error('No answer received.')
-    note.className=''
-    note.textContent='Luna · '+luna.clean(result.answer.trim())
+    answer(note,luna.clean(result.answer.trim()).split(/\r?\n/).filter(s=>s.trim()).slice(0,3).join('\n'))
   } catch (e) { note.textContent='Luna · '+e.message }
 }
 
@@ -453,8 +475,8 @@ function definition(out) {
 async function dispatch(out,text) {
   const input=text.replace(/^\.\/(?:clis\/cli\s+)?/,'')
   if (input==='agent') {
-    line(out,luna.enabled?'Luna on':'Luna off','muted')
-    if (!luna.connected) line(out,connectHint)
+    if (luna.enabled && !luna.connected) await connect().catch(()=>{})
+    line(out,!luna.enabled?'Luna off':luna.connected?'Luna on':'Luna unavailable · '+connectHint,'muted')
     return definition(out)
   }
   const toggle=/^(?:replay\s+)?agent\s+(on|off)$/i.exec(input)
@@ -464,12 +486,12 @@ async function dispatch(out,text) {
     luna.enable(on)
     return line(out,on?'Luna on · '+catalogue.length+' cases':'Luna off','muted')
   }
-  const direct=/^(?:ask|luna)(?:\s+(.*))?$/i.exec(input)
-  if (direct) return direct[1] ? ask(out,direct[1]) : line(out,'Use ask QUESTION or luna QUESTION.','muted')
+  const direct=/^(?:ask|luna)\s+(.+)$/i.exec(input)
+  if (direct) return ask(out,direct[1])
   const words=input.split(/\s+/)
   const [type,action,topic]=words
   if (type==='open') {
-    if (!action) fail('Use open CASE.')
+    if (!action) fail('A case name is required.')
     if (await choose(out,words.slice(1).join(' '))===false) return
     return query(out,['replay','viz','extend'])
   }
@@ -480,7 +502,7 @@ async function dispatch(out,text) {
       if (await choose(out,action)===false) return
       if (!topic) words.push('viz','extend')
     }
-  }
+  } else if (input!=='help') return ask(out,text)
   return query(out,words)
 }
 
@@ -489,7 +511,7 @@ function query(out,words) {
   const say = (text,cls)=>line(out,text,cls)
   const cmd = (label,text=label) => button(out,label,()=>run(text))
   if (words.join(' ')==='help') {
-    say('agent · agent on · agent off · ask QUESTION · luna QUESTION')
+    say('Ask Luna in plain text · agent · agent on · agent off')
     say('replay list [FILTER] · open CASE · ↑ ↓ history · clear')
     say('Use replay [CASE] or async [CASE]. The selected case is the default.','muted')
     for (const entry of ['replay list','replay list spaces','replay list issuers','replay list ops','replay list unresolved',
@@ -546,11 +568,11 @@ function query(out,words) {
     if (!c.check) fail('No archived Async check for this case.')
     if (!['list','show','check'].includes(action) || action==='list' && topic!=='conflicts' ||
         action==='check' && args.length || args.length>2 || opts.issuer) return fail()
+    const ids = action==='show'?args:args.slice(1)
+    if (ids.some(id=>!byId(id))) fail('Unknown site. Try replay list ops.')
     const {verdict,coverage,proven} = c.check
     say('Archived · '+verdict+' · '+proven+'/'+c.conflicts.length+' dependencies proved · '+coverage+' coverage','muted')
     if (action==='check') return
-    const ids = action==='show'?args:args.slice(1)
-    if (ids.some(id=>!byId(id))) fail('Unknown site. Try replay list ops.')
     const deps = c.conflicts.filter(d=>(!opts.space || d.space===opts.space) && ids.every(id=>[d.from,d.to].includes(id)))
     if (!deps.length) say('No matching recorded conflicts.')
     paged(out,deps,(box,page)=>page.forEach(d=>relation(box,d,action==='show')))
@@ -559,6 +581,7 @@ function query(out,words) {
   if (action==='check' && !args.length) return say(c.issues ? 'Archived Replay · '+c.issues.length+' structural issues · execution unchecked\n'+c.issues.join('\n') : 'No archived structural check.')
   if (action==='list' && topic==='issuers' && args.length===1) {
     say(c.scope,'muted')
+    if (c.rolled) say(c.leafCount+' declared issuers · rolled')
     return say(c.issuers.map(x=>x.name+' '+x.count).join(' · '))
   }
   if (action==='show' && args.length===1 && byId(topic)) {
@@ -581,6 +604,7 @@ function query(out,words) {
   if (!named.length) fail('Unknown space or site. Try replay list spaces or replay list ops.')
   if (opts.issuer) {
     const m = /^(\w+)(?:\[(\d+)\])?$/.exec(opts.issuer)
+    if (c.rolled) fail('Individual issuers are not expanded in this rolled export.')
     if (!rows.some(bound)) fail('Issuers unbound.')
     members = c.leaves.map((p,i)=>i).filter(i=>m && Object.hasOwn(c.leaves[i],m[1]) && (m[2]==null || c.leaves[i][m[1]]===+m[2]))
     if (!members.length) fail('Unknown issuer. Try replay list issuers.')
@@ -632,8 +656,8 @@ async function run(text) {
   terminal.scrollTop=terminal.scrollHeight
   try { await dispatch(out,text) }
   catch (e) {
-    line(out,e.message,'open')
     if (e instanceof CommandError && luna.enabled && out.isConnected) await ask(out,'',text,e.message)
+    else line(out,e.message,'open')
   }
   if (log.lastChild===out) terminal.scrollTop += out.getBoundingClientRect().top-terminal.getBoundingClientRect().top-10
 }
@@ -652,6 +676,7 @@ function prepare(data,local=false) {
   for (const [i,c] of data.cases.entries()) {
     check(text(c.id) && c.id.length && list(c.sites,150000) && c.sites.length && list(c.leaves,250000))
     check(list(c.issuers,24) && list(c.spaces,256) && list(c.conflicts,200000))
+    c.rolled = !c.leaves.length && int(c.leafCount) && c.leafCount>0
     check(c.raw==null || typeof c.raw==='string')
     check(c.issues==null || list(c.issues,512) && c.issues.every(text))
     fields(c,'format kernel arch scope')
@@ -763,7 +788,10 @@ get('./data.json').then(r=>r.json()).then(data=>{
     split(divider.getBoundingClientRect().top+6+(e.key==='ArrowUp'?-20:20))
   }
   load(saved[0])
-  if (luna.connected) connect().catch(()=>{})
+  const discover=()=>{ if (location.hash==='#app' || input===document.activeElement) connect().catch(()=>{}) }
+  input.onfocus=discover
+  window.addEventListener('hashchange',discover)
+  discover()
 }).catch(error=>{
   $('rows').textContent = 'Could not display the saved records.'
   console.error(error)
