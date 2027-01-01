@@ -5,7 +5,7 @@ const luna = (() => {
   const base='http://127.0.0.1:17860'
   const options={credentials:'omit', cache:'no-store', redirect:'error', referrerPolicy:'no-referrer'}
   if (location.hash.startsWith('#app?luna=')) window.history.replaceState(null,'','#app')
-  let token='', off=false, connecting, controller=new AbortController()
+  let token='', off=false, connecting
   try {
     sessionStorage.removeItem('uplift-replay.luna')
     off=sessionStorage.getItem('uplift-replay.luna.off')==='1'
@@ -17,8 +17,28 @@ const luna = (() => {
     if (typeof data?.token!=='string' || !data.token) throw Error(connectHint)
     token=data.token
   }
-  async function call(action,fields={},retry=true) {
-    const signal=action==='ask' ? controller.signal : undefined
+  async function stream(response,receive) {
+    const reader=response.body.pipeThrough(new TextDecoderStream()).getReader()
+    let buf=''
+    try {
+      while (true) {
+        const {done,value}=await reader.read().catch(()=>({done:true}))
+        if (done) throw Error('Reply interrupted.')
+        const lines=(buf+value).split('\n')
+        buf=lines.pop()
+        for (const row of lines) {
+          if (!row.trim()) continue
+          let msg
+          try { msg=JSON.parse(row) } catch { throw Error('Reply interrupted.') }
+          if (msg?.error) throw Error(clean(String(msg.error)).slice(0,300))
+          if (msg?.done===true) return
+          if (typeof msg?.delta!=='string') throw Error('Reply interrupted.')
+          receive(msg.delta)
+        }
+      }
+    } finally { reader.cancel().catch(()=>{}) }
+  }
+  async function call(action,fields={},receive,signal,retry=true) {
     if (!token) await (connecting ??= handshake().finally(()=>{connecting=null}))
     if (signal?.aborted) return null
     const response=await fetch(base+'/api',{
@@ -28,9 +48,11 @@ const luna = (() => {
     if (signal?.aborted) return null
     if (!response || [401,403].includes(response.status)) {
       token=''
-      if (response?.status===401 && retry) return call(action,fields,false)
+      if (response?.status===401 && retry) return call(action,fields,receive,signal,false)
       throw Error(connectHint)
     }
+    if (receive && response.ok && response.headers.get('content-type')?.includes('application/x-ndjson'))
+      return stream(response,receive)
     const data=await response.json().catch(()=>null)
     if (signal?.aborted) return null
     if (!response.ok || !data || data.error) throw Error(clean(String(data?.error||connectHint)).slice(0,300))
@@ -42,8 +64,6 @@ const luna = (() => {
     get enabled() { return !off },
     enable(on) {
       off=!on
-      controller.abort()
-      controller=new AbortController()
       try { sessionStorage.setItem('uplift-replay.luna.off',on?'0':'1') } catch {}
     }
   }
@@ -106,6 +126,7 @@ let catalogue=[], fetching, local=[]
 const maps = new Map()
 
 function load(c) {
+  pending?.abort()
   current = c
   $('cases').value = c.key
   $('cases').title = [c.format,c.kernel,c.arch,c.scope].filter(Boolean).join(' · ')
@@ -381,7 +402,7 @@ function inspect(s) {
 
 // Commands query saved records. The bridge accepts only list, open and ask.
 const history = []
-let cursor=0, draft=''
+let cursor=0, draft='', pending
 const line = (parent,value,cls='')=>add(parent,'div',cls,value)
 class CommandError extends Error {}
 function fail(message='Unrecognized Replay command.') { throw new CommandError(message) }
@@ -440,8 +461,7 @@ async function choose(out,name) {
 
 function answer(note,text) {
   const names=new Set([...catalogue.map(c=>c.name),...saved.map(c=>c.id)])
-  note.className=''
-  note.textContent='Luna · '
+  note.replaceChildren()
   let name=current.id
   for (const part of text.split(/(@?[\w][\w.:-]*[\w]|\w)/)) {
     if (names.has(part)) {
@@ -456,14 +476,42 @@ function answer(note,text) {
 
 async function ask(out,question,command='',error='') {
   if (!luna.enabled) return line(out,'Luna is off. Type agent on.','muted')
-  const note=line(out,'Luna …','muted')
+  if (!out.isConnected || $('log').lastChild!==out) return
+  const task=pending=new AbortController()
+  const input=$('input'), terminal=$('terminal')
+  input.readOnly=true
+  const note=line(out,'Luna ','reply')
+  const spinner=button(note,'',()=>task.abort(),'spinner','Cancel reply (Esc)')
+  spinner.setAttribute('aria-label',spinner.title)
+  note.append(' ')
+  const body=add(note,'span')
+  terminal.scrollTop=terminal.scrollHeight
+  let text=''
+  function receive(delta) {
+    if (task.signal.aborted) return
+    const follow=terminal.scrollHeight-terminal.clientHeight-terminal.scrollTop<3
+    text+=delta
+    body.textContent=luna.clean(text).trimStart().split(/\r?\n/).filter(s=>s.trim()).slice(0,3).join('\n')
+    if (follow) terminal.scrollTop=terminal.scrollHeight
+  }
+  function finish(error) {
+    if (pending!==task) return
+    pending=null
+    input.readOnly=false
+    if (document.activeElement===spinner) input.focus({preventScroll:true})
+    spinner.replaceWith('·')
+    const reply=body.textContent.trim()
+    answer(body,reply)
+    if (error || !reply) add(body,'span','muted',(reply?' · ':'')+(error||'No answer received.'))
+  }
+  task.signal.addEventListener('abort',()=>finish('Cancelled.'))
   const imported=local.includes(current)
   try {
-    const result=await luna.call('ask',{case:imported?'':current.id,site:imported?'':selected.id,question,command,error})
-    if (!result || !luna.enabled) return note.remove()
-    if (typeof result.answer!=='string') throw Error('No answer received.')
-    answer(note,luna.clean(result.answer.trim()).split(/\r?\n/).filter(s=>s.trim()).slice(0,3).join('\n'))
-  } catch (e) { note.textContent='Luna · '+e.message }
+    const result=await luna.call('ask',{stream:'1',archived:current.check?'yes':'no',
+      case:imported?'':current.id,site:imported?'':selected.id,question,command,error},receive,task.signal)
+    if (typeof result?.answer==='string') receive(result.answer)
+    finish()
+  } catch (e) { finish(e.message) }
 }
 
 function definition(out) {
@@ -512,14 +560,17 @@ function query(out,words) {
   const cmd = (label,text=label) => button(out,label,()=>run(text))
   if (words.join(' ')==='help') {
     say('Ask Luna in plain text · agent · agent on · agent off')
-    say('replay list [FILTER] · open CASE · ↑ ↓ history · clear')
+    say('replay list [FILTER] · open CASE · ↑ ↓ history · Esc cancel · clear')
     say('Use replay [CASE] or async [CASE]. The selected case is the default.','muted')
     for (const entry of ['replay list','replay list spaces','replay list issuers','replay list ops','replay list unresolved',
-      'replay show @'+selected.id,'replay show --raw','replay viz extend','replay check','replay ci','replay agent','async list conflicts','async check']) {
+      'replay show @'+selected.id,'replay show --raw','replay viz extend','replay check','replay ci','replay agent',
+      'async list conflicts','async show @'+selected.id,'async check']) {
       cmd(entry)
       out.append('\n')
     }
     say('Filters for list ops and viz   --space NAME   --issuer NAME[N]')
+    say('replay show SPACE · replay viz extend [SPACE]')
+    say('Archived dependencies only · async list conflicts [@SITE] · async show [@SITE [@OTHER]] · optional --space NAME')
     return
   }
   const type = words.shift()
@@ -643,6 +694,7 @@ function query(out,words) {
 async function run(text) {
   text = luna.clean(text.trim())
   if (!text) return
+  pending?.abort()
   history.push(text)
   if (history.length>100) history.shift()
   cursor = history.length
@@ -659,7 +711,8 @@ async function run(text) {
     if (e instanceof CommandError && luna.enabled && out.isConnected) await ask(out,'',text,e.message)
     else line(out,e.message,'open')
   }
-  if (log.lastChild===out) terminal.scrollTop += out.getBoundingClientRect().top-terminal.getBoundingClientRect().top-10
+  if (log.lastChild===out && !out.querySelector('.reply'))
+    terminal.scrollTop += out.getBoundingClientRect().top-terminal.getBoundingClientRect().top-10
 }
 
 // Validate before replacing the active records. No paths from an export are read.
@@ -764,11 +817,16 @@ get('./data.json').then(r=>r.json()).then(data=>{
   input.onkeydown = e=>{
     if (!['ArrowUp','ArrowDown'].includes(e.key)) return
     e.preventDefault()
+    if (pending) return
     if (cursor===history.length) draft=input.value
     cursor = Math.min(history.length,Math.max(0,cursor+(e.key==='ArrowUp'?-1:1)))
     input.value = history[cursor] ?? draft
   }
   document.onkeydown = e=>{
+    if (pending && (e.key==='Escape' || e.ctrlKey && e.key==='c' && !getSelection().toString())) {
+      e.preventDefault()
+      return pending.abort()
+    }
     if (e.key==='Escape') dismiss()
     if (e.target===input || e.target.tagName==='SELECT' || e.ctrlKey || e.altKey || e.metaKey || $('app').getBoundingClientRect().top>innerHeight) return
     if (e.key==='ArrowLeft') { e.preventDefault(); $('prev').click() }
